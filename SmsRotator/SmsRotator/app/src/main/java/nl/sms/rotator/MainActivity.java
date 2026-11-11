@@ -3,28 +3,21 @@ package nl.sms.rotator;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.PendingIntent;
-import android.content.BroadcastReceiver;
-import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
-import android.provider.OpenableColumns;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.DocumentsContract;
-import android.telephony.SmsManager;
+import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
-import android.view.View;
-import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -44,7 +37,6 @@ public class MainActivity extends Activity {
 
     private static final int REQ_PICK = 1;
     private static final int REQ_PERM = 2;
-    private static final String ACTION_SENT = "nl.sms.rotator.SENT";
 
     private static final int START_BOXES = 5;
     private static final int MAX_BOXES = 30;
@@ -53,7 +45,6 @@ public class MainActivity extends Activity {
     private EditText addNumberEdit, delayEdit;
     private final List<String[]> numbers = new ArrayList<>();
     private final Set<String> numberSet = new HashSet<>();
-    private final StringBuilder sentText = new StringBuilder();
     private LinearLayout msgContainer;
     private final List<EditText> msgBoxes = new ArrayList<>();
     private final TextWatcher watcher = new TextWatcher() {
@@ -64,66 +55,14 @@ public class MainActivity extends Activity {
     private TextView numbersInfo, messagesInfo, status, failedLog, sentLog;
     private Button startBtn, stopBtn;
     private SharedPreferences prefs;
+    private boolean notifAsked;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private List<String[]> queue = new ArrayList<>();
-    private List<String> msgs = new ArrayList<>();
-    private int pos, ok, fail, reqCounter;
-    private long delayMs = 2000;
-    private boolean running;
-    private final StringBuilder failed = new StringBuilder();
-
-    private final BroadcastReceiver sentReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context c, Intent i) {
-            if (getResultCode() == Activity.RESULT_OK) {
-                ok++;
-            } else {
-                fail++;
-                failed.append(i.getStringExtra("to")).append("\n");
-                failedLog.setText("Mislukt:\n" + failed);
-            }
-            updateStatus();
-        }
-    };
-
-    private final Runnable sendNext = new Runnable() {
+    private final Runnable poll = new Runnable() {
         @Override
         public void run() {
-            if (!running) return;
-            if (pos >= queue.size()) {
-                finishSending();
-                return;
-            }
-            String[] r = queue.get(pos);
-            String text = msgs.get(pos % msgs.size()).replace("{naam}", r[1]);
-            try {
-                SmsManager sm = Build.VERSION.SDK_INT >= 31
-                        ? getSystemService(SmsManager.class)
-                        : SmsManager.getDefault();
-                ArrayList<String> parts = sm.divideMessage(text);
-                ArrayList<PendingIntent> sentIntents = new ArrayList<>();
-                for (int k = 0; k < parts.size(); k++) {
-                    if (k < parts.size() - 1) {
-                        sentIntents.add(null);
-                    } else {
-                        Intent in = new Intent(ACTION_SENT).setPackage(getPackageName());
-                        in.putExtra("to", r[0]);
-                        sentIntents.add(PendingIntent.getBroadcast(MainActivity.this,
-                                reqCounter++, in,
-                                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
-                    }
-                }
-                sm.sendMultipartTextMessage(r[0], null, parts, sentIntents, null);
-                sentLog.setText((pos + 1) + ": " + r[0]);
-            } catch (Exception ex) {
-                fail++;
-                failed.append(r[0]).append(" (").append(ex.getMessage()).append(")\n");
-                failedLog.setText("Mislukt:\n" + failed);
-            }
-            pos++;
-            updateStatus();
-            handler.postDelayed(this, delayMs);
+            refreshStatus();
+            handler.postDelayed(this, 500);
         }
     };
 
@@ -197,7 +136,11 @@ public class MainActivity extends Activity {
         stopBtn = new Button(this);
         stopBtn.setText("Stop");
         stopBtn.setEnabled(false);
-        stopBtn.setOnClickListener(v -> stopSending("Gestopt"));
+        stopBtn.setOnClickListener(v -> {
+            if (SendService.running) {
+                startService(new Intent(this, SendService.class).setAction(SendService.ACTION_STOP));
+            }
+        });
         root.addView(stopBtn);
 
         Button resetBtn = new Button(this);
@@ -212,27 +155,30 @@ public class MainActivity extends Activity {
 
         status = label("", true);
         root.addView(status);
-        failedLog = label("", false);
-        root.addView(failedLog);
         sentLog = label("", false);
         root.addView(sentLog);
+        failedLog = label("", false);
+        root.addView(failedLog);
 
         loadNumbers();
         loadBoxes();
-
         updateInfo();
+    }
 
-        IntentFilter f = new IntentFilter(ACTION_SENT);
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(sentReceiver, f, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(sentReceiver, f);
-        }
+    @Override
+    protected void onResume() {
+        super.onResume();
+        handler.post(poll);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        handler.removeCallbacks(poll);
+        saveToPrefs();
+    }
+
+    private void saveToPrefs() {
         SharedPreferences.Editor ed = prefs.edit();
         ed.putString("numbers", serializeNumbers());
         ed.putString("filename", fileName);
@@ -243,15 +189,6 @@ public class MainActivity extends Activity {
         }
         ed.remove("messages");
         ed.apply();
-    }
-
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        handler.removeCallbacksAndMessages(null);
-        try {
-            unregisterReceiver(sentReceiver);
-        } catch (Exception ignored) { }
     }
 
     // ---------- UI helpers ----------
@@ -285,9 +222,19 @@ public class MainActivity extends Activity {
         messagesInfo.setText(collectMessages().size() + " teksten ingevuld");
     }
 
-    private void updateStatus() {
-        status.setText("Verstuurd: " + pos + "/" + queue.size()
-                + " · bevestigd: " + ok + " · mislukt: " + fail);
+    // Leest de status van de service uit en toont die
+    private void refreshStatus() {
+        boolean r = SendService.running;
+        startBtn.setEnabled(!r);
+        stopBtn.setEnabled(r);
+        if (r || !SendService.state.isEmpty()) {
+            String p = r ? "Bezig" : SendService.state;
+            status.setText(p + " — verstuurd: " + SendService.pos + "/" + SendService.total
+                    + " · bevestigd: " + SendService.ok + " · mislukt: " + SendService.fail);
+            sentLog.setText(SendService.last);
+        }
+        String f = SendService.failed.toString();
+        failedLog.setText(f.isEmpty() ? "" : "Mislukt:\n" + f);
     }
 
     // ---------- Parsing ----------
@@ -438,13 +385,24 @@ public class MainActivity extends Activity {
     // ---------- Sending ----------
 
     private void onStartClicked() {
+        List<String> need = new ArrayList<>();
         if (checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.SEND_SMS}, REQ_PERM);
+            need.add(Manifest.permission.SEND_SMS);
+        }
+        if (Build.VERSION.SDK_INT >= 33 && !notifAsked
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            need.add(Manifest.permission.POST_NOTIFICATIONS);
+            notifAsked = true;
+        }
+        if (!need.isEmpty()) {
+            requestPermissions(need.toArray(new String[0]), REQ_PERM);
             return;
         }
-        queue = new ArrayList<>(numbers);
-        msgs = collectMessages();
-        if (queue.isEmpty()) {
+
+        saveToPrefs();
+        List<String> msgs = collectMessages();
+        if (numbers.isEmpty()) {
             Toast.makeText(this, "Geen geldige nummers", Toast.LENGTH_LONG).show();
             return;
         }
@@ -456,80 +414,76 @@ public class MainActivity extends Activity {
         try {
             ms = Long.parseLong(delayEdit.getText().toString().trim());
         } catch (Exception ignored) { }
-        delayMs = Math.max(100, ms);
+        ms = Math.max(100, ms);
 
-        new AlertDialog.Builder(this)
-                .setTitle("Versturen?")
-                .setMessage(queue.size() + " sms'jes met " + msgs.size()
-                        + " verschillende teksten, om de " + delayMs + " ms.")
-                .setPositiveButton("Start", (d, w) -> beginSending())
-                .setNegativeButton("Annuleer", null)
-                .show();
+        String info = numbers.size() + " sms'jes met " + msgs.size()
+                + " verschillende teksten, om de " + ms + " ms.";
+        final int resume = prefs.getInt("resume_pos", 0);
+
+        if (resume > 0 && resume < numbers.size()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Versturen?")
+                    .setMessage(info + "\n\nDe vorige keer waren er " + resume + " van "
+                            + numbers.size() + " verstuurd.")
+                    .setPositiveButton("Hervat bij " + (resume + 1), (d, w) -> beginSending(resume))
+                    .setNeutralButton("Opnieuw beginnen", (d, w) -> beginSending(0))
+                    .setNegativeButton("Annuleer", null)
+                    .show();
+        } else {
+            new AlertDialog.Builder(this)
+                    .setTitle("Versturen?")
+                    .setMessage(info)
+                    .setPositiveButton("Start", (d, w) -> beginSending(0))
+                    .setNegativeButton("Annuleer", null)
+                    .show();
+        }
     }
 
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
-        if (code == REQ_PERM && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+        if (code != REQ_PERM) return;
+        if (checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) {
             onStartClicked();
-        } else if (code == REQ_PERM) {
+        } else {
             Toast.makeText(this, "Zonder sms-toestemming kan de app niets versturen", Toast.LENGTH_LONG).show();
         }
     }
 
-    private void beginSending() {
-        pos = 0;
-        ok = 0;
-        fail = 0;
-        failed.setLength(0);
-        failedLog.setText("");
-        sentText.setLength(0);
-        sentLog.setText("");
-        running = true;
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        startBtn.setEnabled(false);
-        stopBtn.setEnabled(true);
-        updateStatus();
-        handler.post(sendNext);
-    }
-
-    private void stopSending(String why) {
-        running = false;
-        handler.removeCallbacks(sendNext);
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        startBtn.setEnabled(true);
-        stopBtn.setEnabled(false);
-        status.setText(why + " — verstuurd: " + pos + "/" + queue.size()
-                + " · bevestigd: " + ok + " · mislukt: " + fail);
-    }
-
-    private void finishSending() {
-        stopSending("Klaar");
+    private void beginSending(int startPos) {
+        saveToPrefs();
+        SendService.state = "";
+        SendService.last = "";
+        SendService.failed.setLength(0);
+        status.setText("Starten...");
+        Intent i = new Intent(this, SendService.class)
+                .setAction(SendService.ACTION_START)
+                .putExtra("start", startPos);
+        startForegroundService(i);
     }
 
     private void resetAll() {
-        running = false;
-        handler.removeCallbacks(sendNext);
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        startBtn.setEnabled(true);
-        stopBtn.setEnabled(false);
-        queue = new ArrayList<>();
-        msgs = new ArrayList<>();
-        pos = 0;
-        ok = 0;
-        fail = 0;
-        failed.setLength(0);
+        if (SendService.running) {
+            startService(new Intent(this, SendService.class).setAction(SendService.ACTION_STOP));
+        }
+        SendService.state = "";
+        SendService.last = "";
+        SendService.pos = 0;
+        SendService.ok = 0;
+        SendService.fail = 0;
+        SendService.total = 0;
+        SendService.failed.setLength(0);
+
         numbers.clear();
         numberSet.clear();
         fileName = "";
         addNumberEdit.setText("");
-        sentText.setLength(0);
-        sentLog.setText("");
         msgContainer.removeAllViews();
         msgBoxes.clear();
         while (msgBoxes.size() < START_BOXES) addBox("");
         delayEdit.setText("2000");
         status.setText("");
+        sentLog.setText("");
         failedLog.setText("");
         prefs.edit().clear().apply();
         updateInfo();
