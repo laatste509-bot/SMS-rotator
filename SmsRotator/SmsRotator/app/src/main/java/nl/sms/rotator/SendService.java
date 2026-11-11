@@ -75,6 +75,9 @@ public class SendService extends Service {
             }
             String[] r = queue.get(pos);
             String text = msgs.get(pos % msgs.size()).replace("{naam}", r[1]);
+            if (prefs.getBoolean("randcode", true)) {
+                text = randomCode() + "\n" + text;
+            }
             try {
                 SmsManager sm = Build.VERSION.SDK_INT >= 31
                         ? getSystemService(SmsManager.class)
@@ -185,6 +188,19 @@ public class SendService extends Service {
         updateNotification();
         handler.post(sendNext);
         return START_NOT_STICKY;
+    }
+
+    private static final String CODE_CHARS =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    private static final int CODE_LENGTH = 5;
+    private final java.util.Random rnd = new java.util.Random();
+
+    private String randomCode() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < CODE_LENGTH; i++) {
+            sb.append(CODE_CHARS.charAt(rnd.nextInt(CODE_CHARS.length())));
+        }
+        return sb.toString();
     }
 
     private void loadData() {
