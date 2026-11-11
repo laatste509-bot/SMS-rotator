@@ -10,11 +10,14 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
+import android.provider.OpenableColumns;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.DocumentsContract;
 import android.telephony.SmsManager;
 import android.text.Editable;
 import android.text.InputType;
@@ -43,8 +46,22 @@ public class MainActivity extends Activity {
     private static final int REQ_PERM = 2;
     private static final String ACTION_SENT = "nl.sms.rotator.SENT";
 
-    private EditText numbersEdit, messagesEdit, delayEdit;
-    private TextView numbersInfo, messagesInfo, status, failedLog;
+    private static final int START_BOXES = 5;
+    private static final int MAX_BOXES = 30;
+
+    private String fileName = "";
+    private EditText addNumberEdit, delayEdit;
+    private final List<String[]> numbers = new ArrayList<>();
+    private final Set<String> numberSet = new HashSet<>();
+    private final StringBuilder sentText = new StringBuilder();
+    private LinearLayout msgContainer;
+    private final List<EditText> msgBoxes = new ArrayList<>();
+    private final TextWatcher watcher = new TextWatcher() {
+        public void beforeTextChanged(CharSequence s, int a, int c, int d) { }
+        public void onTextChanged(CharSequence s, int a, int c, int d) { }
+        public void afterTextChanged(Editable e) { updateInfo(); }
+    };
+    private TextView numbersInfo, messagesInfo, status, failedLog, sentLog;
     private Button startBtn, stopBtn;
     private SharedPreferences prefs;
 
@@ -52,7 +69,7 @@ public class MainActivity extends Activity {
     private List<String[]> queue = new ArrayList<>();
     private List<String> msgs = new ArrayList<>();
     private int pos, ok, fail, reqCounter;
-    private long delayMs = 8000;
+    private long delayMs = 2000;
     private boolean running;
     private final StringBuilder failed = new StringBuilder();
 
@@ -98,6 +115,7 @@ public class MainActivity extends Activity {
                     }
                 }
                 sm.sendMultipartTextMessage(r[0], null, parts, sentIntents, null);
+                sentLog.setText((pos + 1) + ": " + r[0]);
             } catch (Exception ex) {
                 fail++;
                 failed.append(r[0]).append(" (").append(ex.getMessage()).append(")\n");
@@ -123,24 +141,52 @@ public class MainActivity extends Activity {
 
         root.addView(label("1. Telefoonnummers", true));
         Button importBtn = new Button(this);
-        importBtn.setText("Lijst importeren (CSV / TXT)");
+        importBtn.setText("Bestand");
         importBtn.setOnClickListener(v -> pickFile());
         root.addView(importBtn);
-        numbersEdit = multiline("Eén nummer per regel, of: nummer,naam");
-        root.addView(numbersEdit);
+        addNumberEdit = new EditText(this);
+        addNumberEdit.setInputType(InputType.TYPE_CLASS_PHONE);
+        addNumberEdit.setHint("Of typ hier één nummer");
+        root.addView(addNumberEdit);
+        Button addNumBtn = new Button(this);
+        addNumBtn.setText("Nummer toevoegen");
+        addNumBtn.setOnClickListener(v -> {
+            String[] r = parseLine(addNumberEdit.getText().toString());
+            if (r == null) {
+                Toast.makeText(this, "Geen geldig nummer", Toast.LENGTH_SHORT).show();
+            } else if (addNumber(r)) {
+                addNumberEdit.setText("");
+                updateInfo();
+            } else {
+                Toast.makeText(this, "Staat al in de lijst", Toast.LENGTH_SHORT).show();
+            }
+        });
+        root.addView(addNumBtn);
         numbersInfo = label("", false);
         root.addView(numbersInfo);
 
-        root.addView(label("2. Teksten (één per regel, bijv. 30 stuks)", true));
-        messagesEdit = multiline("Tekst 1\nTekst 2\n...\nGebruik {naam} voor de naam uit je lijst");
-        root.addView(messagesEdit);
+        root.addView(label("2. Teksten (elke tekst in een eigen vakje)", true));
+        msgContainer = new LinearLayout(this);
+        msgContainer.setOrientation(LinearLayout.VERTICAL);
+        root.addView(msgContainer);
+        Button addBoxBtn = new Button(this);
+        addBoxBtn.setText("+ Extra tekstvak");
+        addBoxBtn.setOnClickListener(v -> {
+            if (msgBoxes.size() >= MAX_BOXES) {
+                Toast.makeText(this, "Maximaal " + MAX_BOXES + " tekstvakken", Toast.LENGTH_SHORT).show();
+            } else {
+                addBox("");
+                updateInfo();
+            }
+        });
+        root.addView(addBoxBtn);
         messagesInfo = label("", false);
         root.addView(messagesInfo);
 
         root.addView(label("3. Milliseconden (ms) tussen twee sms'jes", true));
         delayEdit = new EditText(this);
         delayEdit.setInputType(InputType.TYPE_CLASS_NUMBER);
-        delayEdit.setText(prefs.getString("delay", "8000"));
+        delayEdit.setText(prefs.getString("delay", "2000"));
         root.addView(delayEdit);
 
         startBtn = new Button(this);
@@ -168,17 +214,12 @@ public class MainActivity extends Activity {
         root.addView(status);
         failedLog = label("", false);
         root.addView(failedLog);
+        sentLog = label("", false);
+        root.addView(sentLog);
 
-        numbersEdit.setText(prefs.getString("numbers", ""));
-        messagesEdit.setText(prefs.getString("messages", ""));
+        loadNumbers();
+        loadBoxes();
 
-        TextWatcher w = new TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int a, int c, int d) { }
-            public void onTextChanged(CharSequence s, int a, int c, int d) { }
-            public void afterTextChanged(Editable e) { updateInfo(); }
-        };
-        numbersEdit.addTextChangedListener(w);
-        messagesEdit.addTextChangedListener(w);
         updateInfo();
 
         IntentFilter f = new IntentFilter(ACTION_SENT);
@@ -192,11 +233,16 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        prefs.edit()
-                .putString("numbers", numbersEdit.getText().toString())
-                .putString("messages", messagesEdit.getText().toString())
-                .putString("delay", delayEdit.getText().toString())
-                .apply();
+        SharedPreferences.Editor ed = prefs.edit();
+        ed.putString("numbers", serializeNumbers());
+        ed.putString("filename", fileName);
+        ed.putString("delay", delayEdit.getText().toString());
+        ed.putInt("msgcount", msgBoxes.size());
+        for (int i = 0; i < msgBoxes.size(); i++) {
+            ed.putString("msg" + i, msgBoxes.get(i).getText().toString());
+        }
+        ed.remove("messages");
+        ed.apply();
     }
 
     @Override
@@ -234,8 +280,9 @@ public class MainActivity extends Activity {
     }
 
     private void updateInfo() {
-        numbersInfo.setText(parseNumbers(numbersEdit.getText().toString()).size() + " geldige nummers");
-        messagesInfo.setText(parseMessages(messagesEdit.getText().toString()).size() + " teksten");
+        numbersInfo.setText((fileName.isEmpty() ? "Lijst" : fileName)
+                + " : " + numbers.size() + " nummers");
+        messagesInfo.setText(collectMessages().size() + " teksten ingevuld");
     }
 
     private void updateStatus() {
@@ -277,23 +324,69 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    private static List<String[]> parseNumbers(String text) {
-        List<String[]> out = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-        for (String line : text.split("\\r?\\n")) {
+    private boolean addNumber(String[] r) {
+        if (!numberSet.add(r[0])) return false;
+        numbers.add(r);
+        return true;
+    }
+
+    private String serializeNumbers() {
+        StringBuilder sb = new StringBuilder();
+        for (String[] r : numbers) {
+            sb.append(r[0]);
+            if (!r[1].isEmpty()) sb.append(",").append(r[1]);
+            sb.append("\n");
+        }
+        return sb.toString();
+    }
+
+    private void loadNumbers() {
+        numbers.clear();
+        numberSet.clear();
+        fileName = prefs.getString("filename", "");
+        for (String line : prefs.getString("numbers", "").split("\\r?\\n")) {
             String[] r = parseLine(line);
-            if (r != null && seen.add(r[0])) out.add(r);
+            if (r != null) addNumber(r);
+        }
+    }
+
+    // Elk vakje is één tekst; lege regels binnen een tekst blijven behouden.
+    private List<String> collectMessages() {
+        List<String> out = new ArrayList<>();
+        for (EditText e : msgBoxes) {
+            String t = e.getText().toString().trim();
+            if (!t.isEmpty()) out.add(t);
         }
         return out;
     }
 
-    private static List<String> parseMessages(String text) {
-        List<String> out = new ArrayList<>();
-        for (String line : text.split("\\r?\\n")) {
-            String t = line.trim();
-            if (!t.isEmpty()) out.add(t);
+    private void addBox(String text) {
+        int n = msgBoxes.size() + 1;
+        msgContainer.addView(label("Tekst " + n, false));
+        EditText e = multiline("Tekst " + n + " (gebruik {naam} voor de naam)");
+        e.setMinLines(3);
+        e.setText(text);
+        e.addTextChangedListener(watcher);
+        msgBoxes.add(e);
+        msgContainer.addView(e);
+    }
+
+    private void loadBoxes() {
+        msgContainer.removeAllViews();
+        msgBoxes.clear();
+        if (prefs.contains("msgcount")) {
+            int n = Math.max(1, Math.min(MAX_BOXES, prefs.getInt("msgcount", START_BOXES)));
+            for (int i = 0; i < n; i++) addBox(prefs.getString("msg" + i, ""));
+            return;
         }
-        return out;
+        // Oude versie: alle teksten stonden in één vak, één per regel
+        String old = prefs.getString("messages", "");
+        if (!old.isEmpty()) {
+            for (String line : old.split("\\r?\\n")) {
+                if (!line.trim().isEmpty() && msgBoxes.size() < MAX_BOXES) addBox(line.trim());
+            }
+        }
+        while (msgBoxes.size() < START_BOXES) addBox("");
     }
 
     // ---------- Import ----------
@@ -301,7 +394,10 @@ public class MainActivity extends Activity {
     private void pickFile() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("*/*");
+        i.setType("text/plain");
+        // Open de kiezer in de interne opslag: /storage/emulated/0
+        i.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:"));
         startActivityForResult(i, REQ_PICK);
     }
 
@@ -310,24 +406,30 @@ public class MainActivity extends Activity {
         super.onActivityResult(req, res, data);
         if (req != REQ_PICK || res != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
+        String name = "bestand.txt";
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0 && c.getString(idx) != null) name = c.getString(idx);
+            }
+        } catch (Exception ignored) { }
+        if (!name.toLowerCase().endsWith(".txt")) {
+            Toast.makeText(this, "Alleen .txt bestanden zijn toegestaan", Toast.LENGTH_LONG).show();
+            return;
+        }
         try (InputStream is = getContentResolver().openInputStream(uri)) {
             if (is == null) throw new Exception("Bestand niet te openen");
+            fileName = name;
             BufferedReader br = new BufferedReader(new InputStreamReader(is, "UTF-8"));
-            StringBuilder sb = new StringBuilder();
             String line;
             int n = 0;
             while ((line = br.readLine()) != null) {
                 String[] r = parseLine(line);
-                if (r == null) continue;
-                sb.append(r[0]);
-                if (!r[1].isEmpty()) sb.append(",").append(r[1]);
-                sb.append("\n");
-                n++;
+                if (r != null && addNumber(r)) n++;
             }
-            String existing = numbersEdit.getText().toString();
-            if (!existing.isEmpty() && !existing.endsWith("\n")) existing += "\n";
-            numbersEdit.setText(existing + sb);
-            Toast.makeText(this, n + " nummers geïmporteerd", Toast.LENGTH_LONG).show();
+            updateInfo();
+            Toast.makeText(this, n + " nieuwe nummers toegevoegd (totaal " + numbers.size() + ")",
+                    Toast.LENGTH_LONG).show();
         } catch (Exception e) {
             Toast.makeText(this, "Importeren mislukt: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
@@ -340,8 +442,8 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.SEND_SMS}, REQ_PERM);
             return;
         }
-        queue = parseNumbers(numbersEdit.getText().toString());
-        msgs = parseMessages(messagesEdit.getText().toString());
+        queue = new ArrayList<>(numbers);
+        msgs = collectMessages();
         if (queue.isEmpty()) {
             Toast.makeText(this, "Geen geldige nummers", Toast.LENGTH_LONG).show();
             return;
@@ -350,7 +452,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Voer minstens één tekst in", Toast.LENGTH_LONG).show();
             return;
         }
-        long ms = 8000;
+        long ms = 2000;
         try {
             ms = Long.parseLong(delayEdit.getText().toString().trim());
         } catch (Exception ignored) { }
@@ -381,6 +483,8 @@ public class MainActivity extends Activity {
         fail = 0;
         failed.setLength(0);
         failedLog.setText("");
+        sentText.setLength(0);
+        sentLog.setText("");
         running = true;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         startBtn.setEnabled(false);
@@ -415,9 +519,16 @@ public class MainActivity extends Activity {
         ok = 0;
         fail = 0;
         failed.setLength(0);
-        numbersEdit.setText("");
-        messagesEdit.setText("");
-        delayEdit.setText("8000");
+        numbers.clear();
+        numberSet.clear();
+        fileName = "";
+        addNumberEdit.setText("");
+        sentText.setLength(0);
+        sentLog.setText("");
+        msgContainer.removeAllViews();
+        msgBoxes.clear();
+        while (msgBoxes.size() < START_BOXES) addBox("");
+        delayEdit.setText("2000");
         status.setText("");
         failedLog.setText("");
         prefs.edit().clear().apply();
