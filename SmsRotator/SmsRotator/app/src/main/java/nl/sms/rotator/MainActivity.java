@@ -19,6 +19,7 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -43,6 +44,7 @@ public class MainActivity extends Activity {
 
     private String fileName = "";
     private EditText addNumberEdit, delayEdit;
+    private CheckBox randCodeBox;
     private final List<String[]> numbers = new ArrayList<>();
     private final Set<String> numberSet = new HashSet<>();
     private LinearLayout msgContainer;
@@ -128,6 +130,11 @@ public class MainActivity extends Activity {
         delayEdit.setText(prefs.getString("delay", "2000"));
         root.addView(delayEdit);
 
+        randCodeBox = new CheckBox(this);
+        randCodeBox.setText("Willekeurige code (5 tekens) boven elke sms");
+        randCodeBox.setChecked(prefs.getBoolean("randcode", true));
+        root.addView(randCodeBox);
+
         startBtn = new Button(this);
         startBtn.setText("Start versturen");
         startBtn.setOnClickListener(v -> onStartClicked());
@@ -183,6 +190,7 @@ public class MainActivity extends Activity {
         ed.putString("numbers", serializeNumbers());
         ed.putString("filename", fileName);
         ed.putString("delay", delayEdit.getText().toString());
+        ed.putBoolean("randcode", randCodeBox.isChecked());
         ed.putInt("msgcount", msgBoxes.size());
         for (int i = 0; i < msgBoxes.size(); i++) {
             ed.putString("msg" + i, msgBoxes.get(i).getText().toString());
@@ -482,6 +490,7 @@ public class MainActivity extends Activity {
         msgBoxes.clear();
         while (msgBoxes.size() < START_BOXES) addBox("");
         delayEdit.setText("2000");
+        randCodeBox.setChecked(true);
         status.setText("");
         sentLog.setText("");
         failedLog.setText("");
