@@ -16,12 +16,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+      - name: Find project folder
+        run: |
+          F=$(find . -name settings.gradle -not -path './.git/*' | head -n 1)
+          echo "Gevonden: $F"
+          echo "DIR=$(dirname "$F")" >> "$GITHUB_ENV"
       - name: Accept Android licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
       - name: Build debug APK
-        working-directory: SmsRotator
+        working-directory: ${{ env.DIR }}
         run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: SmsRotator-apk
-          path: SmsRotator/app/build/outputs/apk/debug/*.apk
+          path: ${{ env.DIR }}/app/build/outputs/apk/debug/*.apk
