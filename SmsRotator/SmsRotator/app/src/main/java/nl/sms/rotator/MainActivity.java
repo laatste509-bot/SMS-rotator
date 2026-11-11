@@ -137,10 +137,10 @@ public class MainActivity extends Activity {
         messagesInfo = label("", false);
         root.addView(messagesInfo);
 
-        root.addView(label("3. Seconden tussen twee sms'jes", true));
+        root.addView(label("3. Milliseconden (ms) tussen twee sms'jes", true));
         delayEdit = new EditText(this);
         delayEdit.setInputType(InputType.TYPE_CLASS_NUMBER);
-        delayEdit.setText("8");
+        delayEdit.setText(prefs.getString("delay", "8000"));
         root.addView(delayEdit);
 
         startBtn = new Button(this);
@@ -153,6 +153,16 @@ public class MainActivity extends Activity {
         stopBtn.setEnabled(false);
         stopBtn.setOnClickListener(v -> stopSending("Gestopt"));
         root.addView(stopBtn);
+
+        Button resetBtn = new Button(this);
+        resetBtn.setText("Reset (alles wissen)");
+        resetBtn.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Alles wissen?")
+                .setMessage("Alle nummers, teksten en instellingen worden verwijderd.")
+                .setPositiveButton("Wissen", (d, w) -> resetAll())
+                .setNegativeButton("Annuleer", null)
+                .show());
+        root.addView(resetBtn);
 
         status = label("", true);
         root.addView(status);
@@ -185,6 +195,7 @@ public class MainActivity extends Activity {
         prefs.edit()
                 .putString("numbers", numbersEdit.getText().toString())
                 .putString("messages", messagesEdit.getText().toString())
+                .putString("delay", delayEdit.getText().toString())
                 .apply();
     }
 
@@ -339,16 +350,16 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Voer minstens één tekst in", Toast.LENGTH_LONG).show();
             return;
         }
-        long secs = 8;
+        long ms = 8000;
         try {
-            secs = Long.parseLong(delayEdit.getText().toString().trim());
+            ms = Long.parseLong(delayEdit.getText().toString().trim());
         } catch (Exception ignored) { }
-        delayMs = Math.max(1, secs) * 1000L;
+        delayMs = Math.max(100, ms);
 
         new AlertDialog.Builder(this)
                 .setTitle("Versturen?")
                 .setMessage(queue.size() + " sms'jes met " + msgs.size()
-                        + " verschillende teksten, om de " + (delayMs / 1000) + " seconden.")
+                        + " verschillende teksten, om de " + delayMs + " ms.")
                 .setPositiveButton("Start", (d, w) -> beginSending())
                 .setNegativeButton("Annuleer", null)
                 .show();
@@ -390,5 +401,27 @@ public class MainActivity extends Activity {
 
     private void finishSending() {
         stopSending("Klaar");
+    }
+
+    private void resetAll() {
+        running = false;
+        handler.removeCallbacks(sendNext);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        startBtn.setEnabled(true);
+        stopBtn.setEnabled(false);
+        queue = new ArrayList<>();
+        msgs = new ArrayList<>();
+        pos = 0;
+        ok = 0;
+        fail = 0;
+        failed.setLength(0);
+        numbersEdit.setText("");
+        messagesEdit.setText("");
+        delayEdit.setText("8000");
+        status.setText("");
+        failedLog.setText("");
+        prefs.edit().clear().apply();
+        updateInfo();
+        Toast.makeText(this, "Alles gewist", Toast.LENGTH_SHORT).show();
     }
 }
