@@ -47,6 +47,7 @@ public class SendService extends Service {
     private final List<String[]> queue = new ArrayList<>();
     private final List<String> msgs = new ArrayList<>();
     private long delayMs = 2000;
+    private boolean perNumber;
     private int reqCounter;
     private PowerManager.WakeLock wakeLock;
     private NotificationManager nm;
@@ -73,7 +74,10 @@ public class SendService extends Service {
                 finish("Klaar");
                 return;
             }
-            String[] r = queue.get(pos);
+            // Gewone modus: sms i gaat naar nummer i. Per-nummer-modus: alle teksten
+            // gaan na elkaar naar hetzelfde nummer, daarna het volgende nummer.
+            int ni = perNumber ? pos / msgs.size() : pos;
+            String[] r = queue.get(ni);
             String text = msgs.get(pos % msgs.size()).replace("{naam}", r[1]);
             if (prefs.getBoolean("randcode", false)) {
                 text = randomCode() + "\n" + text;
@@ -100,7 +104,8 @@ public class SendService extends Service {
                 fail++;
                 failed.append(r[0]).append(" (").append(ex.getMessage()).append(")\n");
             }
-            last = (pos + 1) + ": " + r[0];
+            last = (ni + 1) + ": " + r[0]
+                    + (perNumber ? " (tekst " + (pos % msgs.size() + 1) + "/" + msgs.size() + ")" : "");
             pos++;
             prefs.edit().putInt("resume_pos", pos).apply();
             updateNotification();
@@ -172,7 +177,7 @@ public class SendService extends Service {
             return START_NOT_STICKY;
         }
 
-        total = queue.size();
+        total = perNumber ? queue.size() * msgs.size() : queue.size();
         pos = Math.max(0, Math.min(total, intent.getIntExtra("start", 0)));
         ok = 0;
         fail = 0;
@@ -216,6 +221,7 @@ public class SendService extends Service {
             String t = prefs.getString("msg" + i, "").trim();
             if (!t.isEmpty()) msgs.add(t);
         }
+        perNumber = prefs.getBoolean("pernumber", false);
         long ms = 2000;
         try {
             ms = Long.parseLong(prefs.getString("delay", "2000").trim());
