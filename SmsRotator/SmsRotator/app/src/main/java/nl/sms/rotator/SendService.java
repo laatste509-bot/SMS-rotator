@@ -46,8 +46,9 @@ public class SendService extends Service {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final List<String[]> queue = new ArrayList<>();
     private final List<String> msgs = new ArrayList<>();
+    private final List<Boolean> useCode = new ArrayList<>();
     private long delayMs = 2000;
-    private boolean perNumber;
+    private int mode;
     private int reqCounter;
     private PowerManager.WakeLock wakeLock;
     private NotificationManager nm;
@@ -74,12 +75,23 @@ public class SendService extends Service {
                 finish("Klaar");
                 return;
             }
-            // Gewone modus: sms i gaat naar nummer i. Per-nummer-modus: alle teksten
-            // gaan na elkaar naar hetzelfde nummer, daarna het volgende nummer.
-            int ni = perNumber ? pos / msgs.size() : pos;
+            // mode 0: sms i gaat naar nummer i, teksten wisselen af.
+            // mode 1: elk nummer krijgt alle teksten na elkaar, dan het volgende nummer.
+            // mode 2: eerst alle nummers tekst 1, dan alle nummers tekst 2, enzovoort.
+            int ni, mi;
+            if (mode == 1) {
+                ni = pos / msgs.size();
+                mi = pos % msgs.size();
+            } else if (mode == 2) {
+                ni = pos % queue.size();
+                mi = pos / queue.size();
+            } else {
+                ni = pos;
+                mi = pos % msgs.size();
+            }
             String[] r = queue.get(ni);
-            String text = msgs.get(pos % msgs.size()).replace("{naam}", r[1]);
-            if (prefs.getBoolean("randcode", false)) {
+            String text = msgs.get(mi).replace("{naam}", r[1]);
+            if (useCode.get(mi)) {
                 text = randomCode() + "\n" + text;
             }
             try {
@@ -105,7 +117,7 @@ public class SendService extends Service {
                 failed.append(r[0]).append(" (").append(ex.getMessage()).append(")\n");
             }
             last = (ni + 1) + ": " + r[0]
-                    + (perNumber ? " (tekst " + (pos % msgs.size() + 1) + "/" + msgs.size() + ")" : "");
+                    + (mode != 0 ? " (tekst " + (mi + 1) + "/" + msgs.size() + ")" : "");
             pos++;
             prefs.edit().putInt("resume_pos", pos).apply();
             updateNotification();
@@ -177,7 +189,7 @@ public class SendService extends Service {
             return START_NOT_STICKY;
         }
 
-        total = perNumber ? queue.size() * msgs.size() : queue.size();
+        total = mode == 0 ? queue.size() : queue.size() * msgs.size();
         pos = Math.max(0, Math.min(total, intent.getIntExtra("start", 0)));
         ok = 0;
         fail = 0;
@@ -211,6 +223,7 @@ public class SendService extends Service {
     private void loadData() {
         queue.clear();
         msgs.clear();
+        useCode.clear();
         for (String line : prefs.getString("numbers", "").split("\\r?\\n")) {
             if (line.trim().isEmpty()) continue;
             String[] p = line.split(",", 2);
@@ -219,9 +232,14 @@ public class SendService extends Service {
         int n = prefs.getInt("msgcount", 0);
         for (int i = 0; i < n; i++) {
             String t = prefs.getString("msg" + i, "").trim();
-            if (!t.isEmpty()) msgs.add(t);
+            // Alleen teksten die aangevinkt zijn ("Gebruiken") en ingevuld zijn
+            if (!t.isEmpty() && prefs.getBoolean("act" + i, false)) {
+                msgs.add(t);
+                useCode.add(prefs.getBoolean("code" + i, false));
+            }
         }
-        perNumber = prefs.getBoolean("pernumber", false);
+        mode = Math.max(0, Math.min(2,
+                prefs.getInt("mode", prefs.getBoolean("pernumber", false) ? 1 : 0)));
         long ms = 2000;
         try {
             ms = Long.parseLong(prefs.getString("delay", "2000").trim());
