@@ -19,7 +19,10 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.widget.Button;
+import android.view.View;
 import android.widget.CheckBox;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -44,7 +47,9 @@ public class MainActivity extends Activity {
 
     private String fileName = "";
     private EditText addNumberEdit, delayEdit;
-    private CheckBox randCodeBox, perNumberBox;
+    private final RadioButton[] modeBtns = new RadioButton[3];
+    private final List<CheckBox> msgActive = new ArrayList<>();
+    private final List<CheckBox> msgCode = new ArrayList<>();
     private final List<String[]> numbers = new ArrayList<>();
     private final Set<String> numberSet = new HashSet<>();
     private LinearLayout msgContainer;
@@ -130,15 +135,23 @@ public class MainActivity extends Activity {
         delayEdit.setText(prefs.getString("delay", "2000"));
         root.addView(delayEdit);
 
-        randCodeBox = new CheckBox(this);
-        randCodeBox.setText("Willekeurige code (5 tekens) boven elke sms");
-        randCodeBox.setChecked(prefs.getBoolean("randcode", false));
-        root.addView(randCodeBox);
-
-        perNumberBox = new CheckBox(this);
-        perNumberBox.setText("Alle teksten na elkaar naar elk nummer (daarna het volgende nummer)");
-        perNumberBox.setChecked(prefs.getBoolean("pernumber", false));
-        root.addView(perNumberBox);
+        root.addView(label("4. Volgorde van versturen", true));
+        RadioGroup modeGroup = new RadioGroup(this);
+        modeGroup.setOrientation(RadioGroup.VERTICAL);
+        String[] modeNames = {
+                "Afwisselen: nummer 1 krijgt tekst 1, nummer 2 tekst 2, enzovoort",
+                "Per nummer: elk nummer krijgt alle teksten na elkaar, dan het volgende nummer",
+                "Per tekst: eerst alle nummers tekst 1, daarna alle nummers tekst 2, enzovoort"};
+        for (int i = 0; i < 3; i++) {
+            RadioButton rb = new RadioButton(this);
+            rb.setId(View.generateViewId());
+            rb.setText(modeNames[i]);
+            modeBtns[i] = rb;
+            modeGroup.addView(rb);
+        }
+        int savedMode = prefs.getInt("mode", prefs.getBoolean("pernumber", false) ? 1 : 0);
+        modeBtns[Math.max(0, Math.min(2, savedMode))].setChecked(true);
+        root.addView(modeGroup);
 
         startBtn = new Button(this);
         startBtn.setText("Start versturen");
@@ -203,17 +216,25 @@ public class MainActivity extends Activity {
         ed.putString("numbers", serializeNumbers());
         ed.putString("filename", fileName);
         ed.putString("delay", delayEdit.getText().toString());
-        ed.putBoolean("randcode", randCodeBox.isChecked());
-        ed.putBoolean("pernumber", perNumberBox.isChecked());
+        ed.putInt("mode", getMode());
         ed.putInt("msgcount", msgBoxes.size());
         for (int i = 0; i < msgBoxes.size(); i++) {
             ed.putString("msg" + i, msgBoxes.get(i).getText().toString());
+            ed.putBoolean("act" + i, msgActive.get(i).isChecked());
+            ed.putBoolean("code" + i, msgCode.get(i).isChecked());
         }
         ed.remove("messages");
         ed.apply();
     }
 
     // ---------- UI helpers ----------
+
+    private int getMode() {
+        for (int i = 0; i < modeBtns.length; i++) {
+            if (modeBtns[i].isChecked()) return i;
+        }
+        return 0;
+    }
 
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density);
@@ -241,7 +262,7 @@ public class MainActivity extends Activity {
     private void updateInfo() {
         numbersInfo.setText((fileName.isEmpty() ? "Lijst" : fileName)
                 + " : " + numbers.size() + " nummers");
-        messagesInfo.setText(collectMessages().size() + " teksten ingevuld");
+        messagesInfo.setText(collectMessages().size() + " teksten aangevinkt (Gebruiken)");
     }
 
     // Leest de status van de service uit en toont die
@@ -322,14 +343,19 @@ public class MainActivity extends Activity {
     // Elk vakje is één tekst; lege regels binnen een tekst blijven behouden.
     private List<String> collectMessages() {
         List<String> out = new ArrayList<>();
-        for (EditText e : msgBoxes) {
-            String t = e.getText().toString().trim();
-            if (!t.isEmpty()) out.add(t);
+        // Alleen vakjes die aangevinkt ("Gebruiken") en ingevuld zijn tellen mee
+        for (int i = 0; i < msgBoxes.size(); i++) {
+            String t = msgBoxes.get(i).getText().toString().trim();
+            if (msgActive.get(i).isChecked() && !t.isEmpty()) out.add(t);
         }
         return out;
     }
 
     private void addBox(String text) {
+        addBox(text, false, false);
+    }
+
+    private void addBox(String text, boolean active, boolean code) {
         int n = msgBoxes.size() + 1;
         msgContainer.addView(label("Tekst " + n, false));
         EditText e = multiline("Tekst " + n + " (gebruik {naam} voor de naam)");
@@ -338,14 +364,37 @@ public class MainActivity extends Activity {
         e.addTextChangedListener(watcher);
         msgBoxes.add(e);
         msgContainer.addView(e);
+
+        CheckBox a = new CheckBox(this);
+        a.setText("Gebruiken (tekst telt mee)");
+        a.setChecked(active);
+        a.setOnCheckedChangeListener((cb, isOn) -> updateInfo());
+        msgActive.add(a);
+        msgContainer.addView(a);
+
+        CheckBox c = new CheckBox(this);
+        c.setText("Willekeurige code (5 tekens) boven deze tekst");
+        c.setChecked(code);
+        msgCode.add(c);
+        msgContainer.addView(c);
+    }
+
+    private void clearBoxes() {
+        msgContainer.removeAllViews();
+        msgBoxes.clear();
+        msgActive.clear();
+        msgCode.clear();
     }
 
     private void loadBoxes() {
-        msgContainer.removeAllViews();
-        msgBoxes.clear();
+        clearBoxes();
         if (prefs.contains("msgcount")) {
             int n = Math.max(1, Math.min(MAX_BOXES, prefs.getInt("msgcount", START_BOXES)));
-            for (int i = 0; i < n; i++) addBox(prefs.getString("msg" + i, ""));
+            for (int i = 0; i < n; i++) {
+                addBox(prefs.getString("msg" + i, ""),
+                        prefs.getBoolean("act" + i, false),
+                        prefs.getBoolean("code" + i, false));
+            }
             return;
         }
         // Oude versie: alle teksten stonden in één vak, één per regel
@@ -429,7 +478,8 @@ public class MainActivity extends Activity {
             return;
         }
         if (msgs.isEmpty()) {
-            Toast.makeText(this, "Voer minstens één tekst in", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Vul een tekst in en vink 'Gebruiken' aan bij minstens één tekst",
+                    Toast.LENGTH_LONG).show();
             return;
         }
         long ms = 2000;
@@ -438,13 +488,18 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { }
         ms = Math.max(100, ms);
 
-        final boolean per = perNumberBox.isChecked();
-        final int totalSms = per ? numbers.size() * msgs.size() : numbers.size();
-        String info = per
-                ? numbers.size() + " nummers × " + msgs.size() + " teksten = " + totalSms
-                        + " sms'jes (alle teksten na elkaar per nummer), om de " + ms + " ms."
-                : numbers.size() + " sms'jes met " + msgs.size()
-                        + " verschillende teksten, om de " + ms + " ms.";
+        final int mode = getMode();
+        final int totalSms = mode == 0 ? numbers.size() : numbers.size() * msgs.size();
+        String info;
+        if (mode == 0) {
+            info = numbers.size() + " sms'jes met " + msgs.size()
+                    + " teksten (afwisselend), om de " + ms + " ms.";
+        } else {
+            info = numbers.size() + " nummers × " + msgs.size() + " teksten = " + totalSms
+                    + (mode == 1 ? " sms'jes (alle teksten na elkaar per nummer)"
+                    : " sms'jes (eerst alle nummers tekst 1, dan tekst 2, ...)")
+                    + ", om de " + ms + " ms.";
+        }
         final int resume = prefs.getInt("resume_pos", 0);
 
         if (resume > 0 && resume < totalSms) {
@@ -527,10 +582,11 @@ public class MainActivity extends Activity {
 
     private void resetTexts() {
         SharedPreferences.Editor ed = prefs.edit();
-        for (int i = 0; i < MAX_BOXES; i++) ed.remove("msg" + i);
+        for (int i = 0; i < MAX_BOXES; i++) {
+            ed.remove("msg" + i).remove("act" + i).remove("code" + i);
+        }
         ed.remove("msgcount").remove("messages").apply();
-        msgContainer.removeAllViews();
-        msgBoxes.clear();
+        clearBoxes();
         while (msgBoxes.size() < START_BOXES) addBox("");
         updateInfo();
         Toast.makeText(this, "Teksten gewist", Toast.LENGTH_SHORT).show();
@@ -542,12 +598,10 @@ public class MainActivity extends Activity {
         numberSet.clear();
         fileName = "";
         addNumberEdit.setText("");
-        msgContainer.removeAllViews();
-        msgBoxes.clear();
+        clearBoxes();
         while (msgBoxes.size() < START_BOXES) addBox("");
         delayEdit.setText("2000");
-        randCodeBox.setChecked(false);
-        perNumberBox.setChecked(false);
+        modeBtns[0].setChecked(true);
         prefs.edit().clear().apply();
         updateInfo();
         Toast.makeText(this, "Alles gewist", Toast.LENGTH_SHORT).show();
