@@ -132,7 +132,7 @@ public class MainActivity extends Activity {
 
         randCodeBox = new CheckBox(this);
         randCodeBox.setText("Willekeurige code (5 tekens) boven elke sms");
-        randCodeBox.setChecked(prefs.getBoolean("randcode", true));
+        randCodeBox.setChecked(prefs.getBoolean("randcode", false));
         root.addView(randCodeBox);
 
         startBtn = new Button(this);
@@ -535,7 +535,7 @@ public class MainActivity extends Activity {
         msgBoxes.clear();
         while (msgBoxes.size() < START_BOXES) addBox("");
         delayEdit.setText("2000");
-        randCodeBox.setChecked(true);
+        randCodeBox.setChecked(false);
         prefs.edit().clear().apply();
         updateInfo();
         Toast.makeText(this, "Alles gewist", Toast.LENGTH_SHORT).show();
