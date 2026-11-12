@@ -44,7 +44,7 @@ public class MainActivity extends Activity {
 
     private String fileName = "";
     private EditText addNumberEdit, delayEdit;
-    private CheckBox randCodeBox;
+    private CheckBox randCodeBox, perNumberBox;
     private final List<String[]> numbers = new ArrayList<>();
     private final Set<String> numberSet = new HashSet<>();
     private LinearLayout msgContainer;
@@ -135,6 +135,11 @@ public class MainActivity extends Activity {
         randCodeBox.setChecked(prefs.getBoolean("randcode", false));
         root.addView(randCodeBox);
 
+        perNumberBox = new CheckBox(this);
+        perNumberBox.setText("Alle teksten na elkaar naar elk nummer (daarna het volgende nummer)");
+        perNumberBox.setChecked(prefs.getBoolean("pernumber", false));
+        root.addView(perNumberBox);
+
         startBtn = new Button(this);
         startBtn.setText("Start versturen");
         startBtn.setOnClickListener(v -> onStartClicked());
@@ -199,6 +204,7 @@ public class MainActivity extends Activity {
         ed.putString("filename", fileName);
         ed.putString("delay", delayEdit.getText().toString());
         ed.putBoolean("randcode", randCodeBox.isChecked());
+        ed.putBoolean("pernumber", perNumberBox.isChecked());
         ed.putInt("msgcount", msgBoxes.size());
         for (int i = 0; i < msgBoxes.size(); i++) {
             ed.putString("msg" + i, msgBoxes.get(i).getText().toString());
@@ -432,16 +438,21 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { }
         ms = Math.max(100, ms);
 
-        String info = numbers.size() + " sms'jes met " + msgs.size()
-                + " verschillende teksten, om de " + ms + " ms.";
+        final boolean per = perNumberBox.isChecked();
+        final int totalSms = per ? numbers.size() * msgs.size() : numbers.size();
+        String info = per
+                ? numbers.size() + " nummers × " + msgs.size() + " teksten = " + totalSms
+                        + " sms'jes (alle teksten na elkaar per nummer), om de " + ms + " ms."
+                : numbers.size() + " sms'jes met " + msgs.size()
+                        + " verschillende teksten, om de " + ms + " ms.";
         final int resume = prefs.getInt("resume_pos", 0);
 
-        if (resume > 0 && resume < numbers.size()) {
+        if (resume > 0 && resume < totalSms) {
             new AlertDialog.Builder(this)
                     .setTitle("Versturen?")
                     .setMessage(info + "\n\nDe vorige keer waren er " + resume + " van "
-                            + numbers.size() + " verstuurd.")
-                    .setPositiveButton("Hervat bij " + (resume + 1), (d, w) -> beginSending(resume))
+                            + totalSms + " verstuurd.")
+                    .setPositiveButton("Hervat (sms " + (resume + 1) + ")", (d, w) -> beginSending(resume))
                     .setNeutralButton("Opnieuw beginnen", (d, w) -> beginSending(0))
                     .setNegativeButton("Annuleer", null)
                     .show();
@@ -536,6 +547,7 @@ public class MainActivity extends Activity {
         while (msgBoxes.size() < START_BOXES) addBox("");
         delayEdit.setText("2000");
         randCodeBox.setChecked(false);
+        perNumberBox.setChecked(false);
         prefs.edit().clear().apply();
         updateInfo();
         Toast.makeText(this, "Alles gewist", Toast.LENGTH_SHORT).show();
