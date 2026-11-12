@@ -150,14 +150,22 @@ public class MainActivity extends Activity {
         });
         root.addView(stopBtn);
 
+        Button resetNumBtn = new Button(this);
+        resetNumBtn.setText("Reset nummers");
+        resetNumBtn.setOnClickListener(v -> confirm("Nummers wissen?",
+                "Alle nummers worden verwijderd. Je teksten blijven staan.", this::resetNumbers));
+        root.addView(resetNumBtn);
+
+        Button resetTextBtn = new Button(this);
+        resetTextBtn.setText("Reset tekst");
+        resetTextBtn.setOnClickListener(v -> confirm("Teksten wissen?",
+                "Alle tekstvakken worden leeggemaakt. Je nummers blijven staan.", this::resetTexts));
+        root.addView(resetTextBtn);
+
         Button resetBtn = new Button(this);
-        resetBtn.setText("Reset (alles wissen)");
-        resetBtn.setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setTitle("Alles wissen?")
-                .setMessage("Alle nummers, teksten en instellingen worden verwijderd.")
-                .setPositiveButton("Wissen", (d, w) -> resetAll())
-                .setNegativeButton("Annuleer", null)
-                .show());
+        resetBtn.setText("Reset alles");
+        resetBtn.setOnClickListener(v -> confirm("Alles wissen?",
+                "Alle nummers, teksten en instellingen worden verwijderd.", this::resetAll));
         root.addView(resetBtn);
 
         status = label("", true);
@@ -470,7 +478,16 @@ public class MainActivity extends Activity {
         startForegroundService(i);
     }
 
-    private void resetAll() {
+    private void confirm(String title, String message, Runnable action) {
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton("Wissen", (d, w) -> action.run())
+                .setNegativeButton("Annuleer", null)
+                .show();
+    }
+
+    private void stopSendingIfRunning() {
         if (SendService.running) {
             startService(new Intent(this, SendService.class).setAction(SendService.ACTION_STOP));
         }
@@ -481,7 +498,35 @@ public class MainActivity extends Activity {
         SendService.fail = 0;
         SendService.total = 0;
         SendService.failed.setLength(0);
+        status.setText("");
+        sentLog.setText("");
+        failedLog.setText("");
+    }
 
+    private void resetNumbers() {
+        stopSendingIfRunning();
+        numbers.clear();
+        numberSet.clear();
+        fileName = "";
+        addNumberEdit.setText("");
+        prefs.edit().remove("numbers").remove("filename").remove("resume_pos").apply();
+        updateInfo();
+        Toast.makeText(this, "Nummers gewist", Toast.LENGTH_SHORT).show();
+    }
+
+    private void resetTexts() {
+        SharedPreferences.Editor ed = prefs.edit();
+        for (int i = 0; i < MAX_BOXES; i++) ed.remove("msg" + i);
+        ed.remove("msgcount").remove("messages").apply();
+        msgContainer.removeAllViews();
+        msgBoxes.clear();
+        while (msgBoxes.size() < START_BOXES) addBox("");
+        updateInfo();
+        Toast.makeText(this, "Teksten gewist", Toast.LENGTH_SHORT).show();
+    }
+
+    private void resetAll() {
+        stopSendingIfRunning();
         numbers.clear();
         numberSet.clear();
         fileName = "";
@@ -491,9 +536,6 @@ public class MainActivity extends Activity {
         while (msgBoxes.size() < START_BOXES) addBox("");
         delayEdit.setText("2000");
         randCodeBox.setChecked(true);
-        status.setText("");
-        sentLog.setText("");
-        failedLog.setText("");
         prefs.edit().clear().apply();
         updateInfo();
         Toast.makeText(this, "Alles gewist", Toast.LENGTH_SHORT).show();
