@@ -75,7 +75,7 @@ public class SendService extends Service {
             }
             String[] r = queue.get(pos);
             String text = msgs.get(pos % msgs.size()).replace("{naam}", r[1]);
-            if (prefs.getBoolean("randcode", true)) {
+            if (prefs.getBoolean("randcode", false)) {
                 text = randomCode() + "\n" + text;
             }
             try {
